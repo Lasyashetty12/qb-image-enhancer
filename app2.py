@@ -109,7 +109,7 @@ source_image = st.session_state.get("source_image")
 
 with st.sidebar:
     st.header("Enhancement settings")
-    black_threshold = st.slider("Black-line sensitivity", 40, 220, 125)
+    black_threshold = st.slider("Black-line sensitivity", 40, 220, 220)
     blue_saturation = st.slider("Blue colour sensitivity", 10, 150, 35)
     blue_value = st.slider("Blue brightness minimum", 10, 150, 30)
     keep_blue = st.toggle("Keep blue lines blue", value=False)
