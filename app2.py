@@ -140,7 +140,7 @@ with st.sidebar:
     remove_speckles = st.toggle("Remove small speckles", value=True)
     scale = st.slider("Upscale factor (fixes broken lines)", 1, 4, 2)
     close_kernel = st.slider("Gap-closing strength", 1, 7, 3, step=2)
-    min_component_area = st.slider("Minimum speck size (px)", 1, 100, 50)
+    min_component_area = st.slider("Minimum speck size (px)", 1, 100, 33)
 
 if source_image is not None:
     st.success(f"Image ready: {st.session_state.get('source_name', 'image')}")
