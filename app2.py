@@ -17,56 +17,81 @@ st.set_page_config(
 st.title("Diagram Clarity Enhancer")
 st.caption("Upload, drag and drop, or paste a diagram. Enhance black text/lines and blue diagram lines.")
 
-def enhance_diagram(
-    pil_image,
-    black_threshold=125,
-    blue_saturation=35,
-    blue_value=30,
-    keep_blue=False,
-    adaptive=False,
-    remove_speckles=True
-):
-    """Create a high-contrast image retaining dark strokes and blue strokes."""
+def enhance_diagram(pil_image, keep_blue=False):
+
+    # 1. Convert image
     rgb = np.array(pil_image.convert("RGB"))
     bgr = cv2.cvtColor(rgb, cv2.COLOR_RGB2BGR)
-    hsv = cv2.cvtColor(bgr, cv2.COLOR_BGR2HSV)
+
     gray = cv2.cvtColor(bgr, cv2.COLOR_BGR2GRAY)
+    hsv = cv2.cvtColor(bgr, cv2.COLOR_BGR2HSV)
 
-    # Detect black/dark text and lines.
-    black_mask = cv2.inRange(gray, 0, black_threshold)
+    # 2. Detect blue lines automatically
+    lower_blue = np.array([85, 30, 25])
+    upper_blue = np.array([140, 255, 255])
 
-    # Detect blue lines using HSV colour range.
-    lower_blue = np.array([85, blue_saturation, blue_value], dtype=np.uint8)
-    upper_blue = np.array([140, 255, 255], dtype=np.uint8)
-    blue_mask = cv2.inRange(hsv, lower_blue, upper_blue)
+    blue_mask = cv2.inRange(
+        hsv, lower_blue, upper_blue
+    )
 
-    # Optional adaptive threshold for uneven backgrounds.
-    if adaptive:
-        local_mask = cv2.adaptiveThreshold(
-            cv2.medianBlur(gray, 3),
-            255,
-            cv2.ADAPTIVE_THRESH_GAUSSIAN_C,
-            cv2.THRESH_BINARY_INV,
-            31,
-            9
-        )
-        black_mask = cv2.bitwise_or(black_mask, local_mask)
+    # 3. Gentle edge-preserving noise reduction
+    smooth = cv2.bilateralFilter(
+        gray, 5, 25, 25
+    )
 
-    # Light speckle cleanup; small kernel helps preserve thin strokes.
-    if remove_speckles:
-        kernel = np.ones((2, 2), np.uint8)
-        black_mask = cv2.morphologyEx(black_mask, cv2.MORPH_OPEN, kernel)
-        blue_mask = cv2.morphologyEx(blue_mask, cv2.MORPH_OPEN, kernel)
+    # 4. Automatically estimate image contrast
+    p2, p98 = np.percentile(smooth, (2, 98))
 
+    if p98 - p2 < 10:
+        p2, p98 = np.percentile(smooth, (0.5, 99.5))
+
+    normalized = np.clip(
+        (smooth.astype(np.float32) - p2)
+        * 255.0 / max(p98 - p2, 1),
+        0, 255
+    )
+
+    normalized = normalized.astype(np.uint8)
+
+    # 5. Mild local contrast enhancement
+    clahe = cv2.createCLAHE(
+        clipLimit=1.5,
+        tileGridSize=(8, 8)
+    )
+
+    contrast = clahe.apply(normalized)
+
+    # 6. Automatically darken foreground details
+    # Smooth tonal curve: avoids abrupt black/white breaks
+    x = contrast.astype(np.float32) / 255.0
+
+    gamma = 1.30
+    output = 255.0 * np.power(x, gamma)
+
+    output = np.clip(output, 0, 255).astype(np.uint8)
+
+    # 7. Very gentle sharpening
+    blurred = cv2.GaussianBlur(
+        output, (0, 0), 0.8
+    )
+
+    output = cv2.addWeighted(
+        output, 1.15,
+        blurred, -0.15, 0
+    )
+
+    output = np.clip(output, 0, 255).astype(np.uint8)
+
+    # 8. Convert blue lines to black or preserve blue
     if keep_blue:
-        output = np.full((*gray.shape, 3), 255, dtype=np.uint8)
-        output[black_mask > 0] = [0, 0, 0]
-        output[blue_mask > 0] = [0, 90, 220]
-        return Image.fromarray(output)
+        final = cv2.cvtColor(
+            output, cv2.COLOR_GRAY2RGB
+        )
+        final[blue_mask > 0] = [0, 75, 190]
+        return Image.fromarray(final)
 
-    combined = cv2.bitwise_or(black_mask, blue_mask)
-    output = np.full(gray.shape, 255, dtype=np.uint8)
-    output[combined > 0] = 0
+    output[blue_mask > 0] = 0
+
     return Image.fromarray(output)
 
 
