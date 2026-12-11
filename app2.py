@@ -17,46 +17,69 @@ st.set_page_config(
 st.title("Diagram Clarity Enhancer")
 st.caption("Upload, drag and drop, or paste a diagram. Enhance black text/lines and blue diagram lines.")
 
+
+def remove_small_components(mask, min_area):
+    """Drop connected blobs smaller than min_area, without eroding thin strokes."""
+    n, labels, stats, _ = cv2.connectedComponentsWithStats(mask, connectivity=8)
+    keep = np.zeros(n, dtype=bool)
+    keep[1:] = stats[1:, cv2.CC_STAT_AREA] >= min_area
+    return np.where(keep[labels], 255, 0).astype(np.uint8)
+
+
 def enhance_diagram(
     pil_image,
-    black_threshold=125,
+    black_threshold=220,
     blue_saturation=35,
     blue_value=30,
     keep_blue=False,
     adaptive=False,
-    remove_speckles=True
+    remove_speckles=True,
+    scale=2,
+    min_component_area=15,
+    close_kernel=3,
 ):
-    """Create a high-contrast image retaining dark strokes and blue strokes."""
+    """Create a high-contrast image retaining dark strokes and blue strokes,
+    without breaking thin lines."""
     rgb = np.array(pil_image.convert("RGB"))
+
+    # Upscale first so thin strokes are thicker and gaps are relatively smaller.
+    if scale > 1:
+        rgb = cv2.resize(rgb, None, fx=scale, fy=scale, interpolation=cv2.INTER_CUBIC)
+
     bgr = cv2.cvtColor(rgb, cv2.COLOR_RGB2BGR)
     hsv = cv2.cvtColor(bgr, cv2.COLOR_BGR2HSV)
     gray = cv2.cvtColor(bgr, cv2.COLOR_BGR2GRAY)
 
-    # Detect black/dark text and lines.
+    # Dark text and lines.
     black_mask = cv2.inRange(gray, 0, black_threshold)
 
-    # Detect blue lines using HSV colour range.
+    # Blue lines.
     lower_blue = np.array([85, blue_saturation, blue_value], dtype=np.uint8)
     upper_blue = np.array([140, 255, 255], dtype=np.uint8)
     blue_mask = cv2.inRange(hsv, lower_blue, upper_blue)
 
-    # Optional adaptive threshold for uneven backgrounds.
+    # Optional adaptive threshold (block size must be odd and scales with upscaling).
     if adaptive:
+        block = 31 * scale | 1
         local_mask = cv2.adaptiveThreshold(
             cv2.medianBlur(gray, 3),
             255,
             cv2.ADAPTIVE_THRESH_GAUSSIAN_C,
             cv2.THRESH_BINARY_INV,
-            31,
+            block,
             9
         )
         black_mask = cv2.bitwise_or(black_mask, local_mask)
 
-    # Light speckle cleanup; small kernel helps preserve thin strokes.
+    # Close small gaps inside strokes (this reconnects the broken bonds).
+    close_k = np.ones((close_kernel, close_kernel), np.uint8)
+    black_mask = cv2.morphologyEx(black_mask, cv2.MORPH_CLOSE, close_k)
+    blue_mask = cv2.morphologyEx(blue_mask, cv2.MORPH_CLOSE, close_k)
+
+    # Remove specks by blob size. Unlike MORPH_OPEN, this does not erode thin lines.
     if remove_speckles:
-        kernel = np.ones((2, 2), np.uint8)
-        black_mask = cv2.morphologyEx(black_mask, cv2.MORPH_OPEN, kernel)
-        blue_mask = cv2.morphologyEx(blue_mask, cv2.MORPH_OPEN, kernel)
+        black_mask = remove_small_components(black_mask, min_component_area)
+        blue_mask = remove_small_components(blue_mask, min_component_area)
 
     if keep_blue:
         output = np.full((*gray.shape, 3), 255, dtype=np.uint8)
@@ -115,6 +138,9 @@ with st.sidebar:
     keep_blue = st.toggle("Keep blue lines blue", value=False)
     adaptive = st.toggle("Adaptive thresholding", value=False)
     remove_speckles = st.toggle("Remove small speckles", value=True)
+    scale = st.slider("Upscale factor (fixes broken lines)", 1, 4, 2)
+    close_kernel = st.slider("Gap-closing strength", 1, 7, 3, step=2)
+    min_component_area = st.slider("Minimum speck size (px)", 1, 100, 50)
 
 if source_image is not None:
     st.success(f"Image ready: {st.session_state.get('source_name', 'image')}")
@@ -126,7 +152,10 @@ if source_image is not None:
         blue_value=blue_value,
         keep_blue=keep_blue,
         adaptive=adaptive,
-        remove_speckles=remove_speckles
+        remove_speckles=remove_speckles,
+        scale=scale,
+        min_component_area=min_component_area,
+        close_kernel=close_kernel,
     )
 
     st.subheader("2. Compare results")
