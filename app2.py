@@ -17,7 +17,15 @@ st.set_page_config(
 st.title("Diagram Clarity Enhancer")
 st.caption("Upload, drag and drop, or paste a diagram. Enhance black text/lines and blue diagram lines.")
 
-def enhance_diagram(pil_image, keep_blue=False):
+def enhance_diagram(
+    pil_image,
+    keep_blue=False,
+    black_threshold=220,
+    blue_saturation=150,
+    blue_value=30,
+    adaptive=False,
+    remove_speckles=True,
+):
 
     # 1. Convert image
     rgb = np.array(pil_image.convert("RGB"))
@@ -27,7 +35,7 @@ def enhance_diagram(pil_image, keep_blue=False):
     hsv = cv2.cvtColor(bgr, cv2.COLOR_BGR2HSV)
 
     # 2. Detect blue lines automatically
-    lower_blue = np.array([85, 30, 25])
+    lower_blue = np.array([85, blue_saturation, blue_value])
     upper_blue = np.array([140, 255, 255])
 
     blue_mask = cv2.inRange(
@@ -82,15 +90,42 @@ def enhance_diagram(pil_image, keep_blue=False):
 
     output = np.clip(output, 0, 255).astype(np.uint8)
 
-    # 8. Convert blue lines to black or preserve blue
+    # 8. Apply the foreground controls
+    black_mask = output < black_threshold
+
+    if adaptive:
+        block_size = 21
+        adaptive_constant = int(round(12 - (black_threshold - 40) * 6 / 180))
+        adaptive_mask = cv2.adaptiveThreshold(
+            normalized,
+            255,
+            cv2.ADAPTIVE_THRESH_GAUSSIAN_C,
+            cv2.THRESH_BINARY_INV,
+            block_size,
+            max(adaptive_constant, 2),
+        )
+        black_mask |= adaptive_mask > 0
+
+    if remove_speckles:
+        black_mask = cv2.morphologyEx(
+            black_mask.astype(np.uint8),
+            cv2.MORPH_OPEN,
+            np.ones((2, 2), np.uint8),
+        ).astype(bool)
+
+    # Do not darken detected blue lines with the black-line mask.
+    black_mask[blue_mask > 0] = False
+
+    # 9. Convert blue lines to black or preserve blue
     if keep_blue:
         final = cv2.cvtColor(
             output, cv2.COLOR_GRAY2RGB
         )
+        final[black_mask] = [0, 0, 0]
         final[blue_mask > 0] = [0, 75, 190]
         return Image.fromarray(final)
 
-    output[blue_mask > 0] = 0
+    output[black_mask | (blue_mask > 0)] = 0
 
     return Image.fromarray(output)
 
