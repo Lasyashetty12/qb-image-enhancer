@@ -19,114 +19,54 @@ st.caption("Upload, drag and drop, or paste a diagram. Enhance black text/lines 
 
 def enhance_diagram(
     pil_image,
-    keep_blue=False,
-    black_threshold=220,
-    blue_saturation=150,
+    black_threshold=125,
+    blue_saturation=35,
     blue_value=30,
+    keep_blue=False,
     adaptive=False,
-    remove_speckles=True,
+    remove_speckles=True
 ):
-
-    # 1. Convert image
+    """Create a high-contrast image retaining dark strokes and blue strokes."""
     rgb = np.array(pil_image.convert("RGB"))
     bgr = cv2.cvtColor(rgb, cv2.COLOR_RGB2BGR)
-
-    gray = cv2.cvtColor(bgr, cv2.COLOR_BGR2GRAY)
     hsv = cv2.cvtColor(bgr, cv2.COLOR_BGR2HSV)
+    gray = cv2.cvtColor(bgr, cv2.COLOR_BGR2GRAY)
 
-    # 2. Detect blue lines automatically
-    lower_blue = np.array([85, blue_saturation, blue_value])
-    upper_blue = np.array([140, 255, 255])
+    # Detect black/dark text and lines.
+    black_mask = cv2.inRange(gray, 0, black_threshold)
 
-    blue_mask = cv2.inRange(
-        hsv, lower_blue, upper_blue
-    )
+    # Detect blue lines using HSV colour range.
+    lower_blue = np.array([85, blue_saturation, blue_value], dtype=np.uint8)
+    upper_blue = np.array([140, 255, 255], dtype=np.uint8)
+    blue_mask = cv2.inRange(hsv, lower_blue, upper_blue)
 
-    # 3. Gentle edge-preserving noise reduction
-    smooth = cv2.bilateralFilter(
-        gray, 5, 25, 25
-    )
-
-    # 4. Automatically estimate image contrast
-    p2, p98 = np.percentile(smooth, (2, 98))
-
-    if p98 - p2 < 10:
-        p2, p98 = np.percentile(smooth, (0.5, 99.5))
-
-    normalized = np.clip(
-        (smooth.astype(np.float32) - p2)
-        * 255.0 / max(p98 - p2, 1),
-        0, 255
-    )
-
-    normalized = normalized.astype(np.uint8)
-
-    # 5. Mild local contrast enhancement
-    clahe = cv2.createCLAHE(
-        clipLimit=1.5,
-        tileGridSize=(8, 8)
-    )
-
-    contrast = clahe.apply(normalized)
-
-    # 6. Automatically darken foreground details
-    # Smooth tonal curve: avoids abrupt black/white breaks
-    x = contrast.astype(np.float32) / 255.0
-
-    gamma = 1.30
-    output = 255.0 * np.power(x, gamma)
-
-    output = np.clip(output, 0, 255).astype(np.uint8)
-
-    # 7. Very gentle sharpening
-    blurred = cv2.GaussianBlur(
-        output, (0, 0), 0.8
-    )
-
-    output = cv2.addWeighted(
-        output, 1.15,
-        blurred, -0.15, 0
-    )
-
-    output = np.clip(output, 0, 255).astype(np.uint8)
-
-    # 8. Apply the foreground controls
-    black_mask = output < black_threshold
-
+    # Optional adaptive threshold for uneven backgrounds.
     if adaptive:
-        block_size = 21
-        adaptive_constant = int(round(12 - (black_threshold - 40) * 6 / 180))
-        adaptive_mask = cv2.adaptiveThreshold(
-            normalized,
+        local_mask = cv2.adaptiveThreshold(
+            cv2.medianBlur(gray, 3),
             255,
             cv2.ADAPTIVE_THRESH_GAUSSIAN_C,
             cv2.THRESH_BINARY_INV,
-            block_size,
-            max(adaptive_constant, 2),
+            31,
+            9
         )
-        black_mask |= adaptive_mask > 0
+        black_mask = cv2.bitwise_or(black_mask, local_mask)
 
+    # Light speckle cleanup; small kernel helps preserve thin strokes.
     if remove_speckles:
-        black_mask = cv2.morphologyEx(
-            black_mask.astype(np.uint8),
-            cv2.MORPH_OPEN,
-            np.ones((2, 2), np.uint8),
-        ).astype(bool)
+        kernel = np.ones((2, 2), np.uint8)
+        black_mask = cv2.morphologyEx(black_mask, cv2.MORPH_OPEN, kernel)
+        blue_mask = cv2.morphologyEx(blue_mask, cv2.MORPH_OPEN, kernel)
 
-    # Do not darken detected blue lines with the black-line mask.
-    black_mask[blue_mask > 0] = False
-
-    # 9. Convert blue lines to black or preserve blue
     if keep_blue:
-        final = cv2.cvtColor(
-            output, cv2.COLOR_GRAY2RGB
-        )
-        final[black_mask] = [0, 0, 0]
-        final[blue_mask > 0] = [0, 75, 190]
-        return Image.fromarray(final)
+        output = np.full((*gray.shape, 3), 255, dtype=np.uint8)
+        output[black_mask > 0] = [0, 0, 0]
+        output[blue_mask > 0] = [0, 90, 220]
+        return Image.fromarray(output)
 
-    output[black_mask | (blue_mask > 0)] = 0
-
+    combined = cv2.bitwise_or(black_mask, blue_mask)
+    output = np.full(gray.shape, 255, dtype=np.uint8)
+    output[combined > 0] = 0
     return Image.fromarray(output)
 
 
